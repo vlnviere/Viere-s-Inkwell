@@ -2,11 +2,12 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebas
 import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import { getFirestore, collection, getDocs, doc, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { getStorage, ref, uploadBytes, getBytes, deleteObject } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-storage.js';
+import { getDatabase, ref as rtdbRef, set, onValue } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js';
 
-// Replace these values with your Firebase project's web app configuration.
 const firebaseConfig = {
   apiKey: "AIzaSyB3XxSFeewmEPB6B8qCwgeCGgNMwPYmKak",
   authDomain: "esp32-ebook-reader.firebaseapp.com",
+  databaseURL: "https://esp32-ebook-reader-default-rtdb.firebaseio.com",
   projectId: "esp32-ebook-reader",
   storageBucket: "esp32-ebook-reader.firebasestorage.app",
   messagingSenderId: "623425804676",
@@ -17,8 +18,11 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const storage = getStorage(app);
+const rtdb = getDatabase(app);
+
 const $ = (id) => document.getElementById(id);
 const views = { auth: $('authView'), library: $('libraryView'), reader: $('readerView') };
+
 let currentUser = null;
 let books = [];
 let activeBook = null;
@@ -26,6 +30,193 @@ let isCreatingAccount = false;
 let toastTimer;
 let progressTimer;
 let fontSize = 17;
+let unsubscribeEReader = null;
+
+// --- ESP32 Realtime Database Sync Helpers ---
+function safeKey(filename) {
+  return String(filename).replace(/[.#$\[\]\/]/g, '_');
+}
+
+// 1. Save a note from the Web App (ESP32 downloads it on next sync)
+async function saveNoteToFirebase(filename, content) {
+  const trimmed = filename.trim();
+  if (!trimmed) throw new Error('Enter a note filename first.');
+  const cleanName = trimmed.endsWith('.txt') ? trimmed : `${trimmed}.txt`;
+  const key = safeKey(cleanName);
+
+  await set(rtdbRef(rtdb, `ereader/notes/${key}`), {
+    filename: cleanName,
+    content
+  });
+  return cleanName;
+}
+
+// 2. Listen live for ESP32 reading progress, books list, and notes
+function subscribeToEReader(onUpdate, onError) {
+  return onValue(
+    rtdbRef(rtdb, 'ereader'),
+    (snapshot) => {
+      const data = snapshot.val() || {};
+      const rawBooks = data.booksList || [];
+      const booksList = (Array.isArray(rawBooks) ? rawBooks : Object.values(rawBooks)).filter(Boolean);
+      onUpdate({
+        booksList,
+        progress: data.progress || {},
+        notes: data.notes || {}
+      });
+    },
+    (error) => {
+      console.error('ESP32 Realtime Database sync error:', error);
+      if (onError) onError(error);
+    }
+  );
+}
+
+// Builds the ESP32 Sync & Notes section inside #libraryView so no HTML edits are required
+function ensureEReaderPanel() {
+  if ($('esp32SyncPanel') || !views.library) return;
+
+  const panel = document.createElement('section');
+  panel.id = 'esp32SyncPanel';
+  panel.className = 'mt-5 pt-4 border-top';
+  panel.innerHTML = `
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h2 class="h5 mb-0">ESP32 E-Reader Sync</h2>
+      <span id="esp32SyncStatus" class="small text-secondary">Connecting…</span>
+    </div>
+    <div class="row g-4">
+      <div class="col-md-5">
+        <div class="mb-3">
+          <h3 class="h6">Books on ESP32</h3>
+          <ul id="esp32BooksList" class="list-group list-group-flush small">
+            <li class="list-group-item px-0 text-secondary">Waiting for ESP32 data…</li>
+          </ul>
+        </div>
+        <div>
+          <h3 class="h6">Synced Notes</h3>
+          <ul id="esp32NotesList" class="list-group list-group-flush small">
+            <li class="list-group-item px-0 text-secondary">No notes yet.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="col-md-7">
+        <h3 class="h6">Send / Edit Note for ESP32</h3>
+        <form id="esp32NoteForm" class="d-flex flex-column gap-2">
+          <input id="esp32NoteFilename" type="text" class="form-control form-control-sm" placeholder="Filename (e.g. study.txt)" required />
+          <textarea id="esp32NoteContent" rows="5" class="form-control form-control-sm" placeholder="Write a note to sync to your ESP32…"></textarea>
+          <div class="d-flex align-items-center gap-2">
+            <button id="esp32NoteSubmit" type="submit" class="btn btn-dark btn-sm">Save note to ESP32</button>
+            <button id="esp32NoteClear" type="button" class="btn btn-outline-secondary btn-sm">Clear</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  views.library.append(panel);
+
+  $('esp32NoteForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const submitBtn = $('esp32NoteSubmit');
+    const filename = $('esp32NoteFilename').value;
+    const content = $('esp32NoteContent').value;
+    submitBtn.disabled = true;
+    try {
+      const savedName = await saveNoteToFirebase(filename, content);
+      $('esp32NoteFilename').value = savedName;
+      showToast(`Saved “${savedName}” for ESP32 sync.`);
+    } catch (error) {
+      console.error('Could not save ESP32 note:', error);
+      showToast(error.message || 'Could not save note. Check Realtime Database rules.');
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  $('esp32NoteClear').addEventListener('click', () => {
+    $('esp32NoteFilename').value = '';
+    $('esp32NoteContent').value = '';
+  });
+}
+
+function renderEReaderData({ booksList, progress, notes }) {
+  ensureEReaderPanel();
+  const statusEl = $('esp32SyncStatus');
+  const booksEl = $('esp32BooksList');
+  const notesEl = $('esp32NotesList');
+  if (!booksEl || !notesEl) return;
+
+  if (statusEl) statusEl.textContent = 'Live';
+
+  // Render ESP32 books & reading progress
+  booksEl.innerHTML = '';
+  if (booksList.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'list-group-item px-0 text-secondary';
+    empty.textContent = 'No books reported by ESP32 yet.';
+    booksEl.append(empty);
+  } else {
+    for (const bookName of booksList) {
+      const li = document.createElement('li');
+      li.className = 'list-group-item px-0 d-flex justify-content-between align-items-center';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = bookName;
+      const progSpan = document.createElement('span');
+      progSpan.className = 'text-secondary';
+      const value = progress[safeKey(bookName)];
+      progSpan.textContent = value !== undefined ? `Progress: ${value}` : 'Not started';
+      li.append(titleSpan, progSpan);
+      booksEl.append(li);
+    }
+  }
+
+  // Render ESP32 notes (click any note to load it into the editor)
+  notesEl.innerHTML = '';
+  const noteEntries = Object.values(notes).filter((item) => item && typeof item === 'object');
+  if (noteEntries.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'list-group-item px-0 text-secondary';
+    empty.textContent = 'No synced notes yet.';
+    notesEl.append(empty);
+  } else {
+    for (const note of noteEntries) {
+      const li = document.createElement('li');
+      li.className = 'list-group-item px-0';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-link btn-sm p-0 text-decoration-none text-start';
+      btn.textContent = note.filename || 'untitled.txt';
+      btn.addEventListener('click', () => {
+        $('esp32NoteFilename').value = note.filename || '';
+        $('esp32NoteContent').value = note.content || '';
+        showToast(`Loaded “${note.filename || 'note'}” for editing.`);
+      });
+      li.append(btn);
+      notesEl.append(li);
+    }
+  }
+}
+
+function startEReaderSync() {
+  stopEReaderSync();
+  ensureEReaderPanel();
+  unsubscribeEReader = subscribeToEReader(
+    renderEReaderData,
+    () => {
+      const statusEl = $('esp32SyncStatus');
+      if (statusEl) statusEl.textContent = 'Check RTDB URL / rules';
+    }
+  );
+}
+
+function stopEReaderSync() {
+  if (unsubscribeEReader) {
+    unsubscribeEReader();
+    unsubscribeEReader = null;
+  }
+}
+
+// --- Existing Library & Reader Logic ---
 
 function showView(name) {
   Object.entries(views).forEach(([key, element]) => element.classList.toggle('d-none', key !== name));
@@ -248,8 +439,10 @@ onAuthStateChanged(auth, async (user) => {
   if (user) {
     $('accountEmail').textContent = user.email || 'Reader';
     showView('library');
+    startEReaderSync();
     await loadBooks();
   } else {
+    stopEReaderSync();
     books = [];
     activeBook = null;
     showView('auth');
