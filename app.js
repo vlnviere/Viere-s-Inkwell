@@ -2,10 +2,9 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebas
 import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import { getFirestore, collection, getDocs, doc, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { getStorage, ref, uploadBytes, getBytes, deleteObject } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-storage.js';
-import { getDatabase, ref as rtdbRef, set, onValue } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js';
+import { getDatabase, ref as rtdbRef, set, onValue, remove} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js';
 import { firebaseConfig } from './firebase-config.js';
 
-const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const storage = getStorage(app);
@@ -42,6 +41,11 @@ async function saveNoteToFirebase(filename, content) {
   return cleanName;
 }
 
+async function deleteNoteFromFirebase(filename) {
+  const cleanName = filename.endsWith('.txt') ? filename : `${filename}.txt`;
+  await remove(rtdbRef(rtdb, `ereader/notes/${safeKey(cleanName)}`));
+}
+
 // 2. Listen live for ESP32 reading progress, books list, and notes
 function subscribeToEReader(onUpdate, onError) {
   return onValue(
@@ -63,81 +67,7 @@ function subscribeToEReader(onUpdate, onError) {
   );
 }
 
-// Builds the ESP32 Sync & Notes section inside #libraryView so no HTML edits are required
-function ensureEReaderPanel() {
-  if ($('esp32SyncPanel') || !views.library) return;
-
-  const panel = document.createElement('section');
-  panel.id = 'esp32SyncPanel';
-  panel.className = 'mt-5 pt-4 border-top';
-  panel.innerHTML = `
-    <div class="d-flex justify-content-between align-items-center mb-3">
-      <h2 class="h5 mb-0">ESP32 E-Reader Sync</h2>
-      <span id="esp32SyncStatus" class="small text-secondary">Connecting…</span>
-    </div>
-    <div class="row g-4">
-      <div class="col-md-5">
-        <div class="mb-3">
-          <h3 class="h6">Books on ESP32</h3>
-          <ul id="esp32BooksList" class="list-group list-group-flush small">
-            <li class="list-group-item px-0 text-secondary">Waiting for ESP32 data…</li>
-          </ul>
-        </div>
-        <div>
-          <h3 class="h6">Synced Notes</h3>
-          <ul id="esp32NotesList" class="list-group list-group-flush small">
-            <li class="list-group-item px-0 text-secondary">No notes yet.</li>
-          </ul>
-        </div>
-      </div>
-      <div class="col-md-7">
-        <h3 class="h6">Send / Edit Note for ESP32</h3>
-        <form id="esp32NoteForm" class="d-flex flex-column gap-2">
-          <input id="esp32NoteFilename" type="text" class="form-control form-control-sm" placeholder="Filename (e.g. study.txt)" required />
-          <textarea id="esp32NoteContent" rows="5" class="form-control form-control-sm" placeholder="Write a note to sync to your ESP32…"></textarea>
-          <div class="d-flex align-items-center gap-2">
-            <button id="esp32NoteSubmit" type="submit" class="btn btn-dark btn-sm">Save note to ESP32</button>
-            <button id="esp32NoteClear" type="button" class="btn btn-outline-secondary btn-sm">Clear</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  `;
-
   views.library.append(panel);
-
-  $('esp32NoteForm').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const submitBtn = $('esp32NoteSubmit');
-    const filename = $('esp32NoteFilename').value;
-    const content = $('esp32NoteContent').value;
-    submitBtn.disabled = true;
-    try {
-      const savedName = await saveNoteToFirebase(filename, content);
-      $('esp32NoteFilename').value = savedName;
-      showToast(`Saved “${savedName}” for ESP32 sync.`);
-    } catch (error) {
-      console.error('Could not save ESP32 note:', error);
-      showToast(error.message || 'Could not save note. Check Realtime Database rules.');
-    } finally {
-      submitBtn.disabled = false;
-    }
-  });
-
-  $('esp32NoteClear').addEventListener('click', () => {
-    $('esp32NoteFilename').value = '';
-    $('esp32NoteContent').value = '';
-  });
-}
-
-function renderEReaderData({ booksList, progress, notes }) {
-  ensureEReaderPanel();
-  const statusEl = $('esp32SyncStatus');
-  const booksEl = $('esp32BooksList');
-  const notesEl = $('esp32NotesList');
-  if (!booksEl || !notesEl) return;
-
-  if (statusEl) statusEl.textContent = 'Live';
 
   // Render ESP32 books & reading progress
   booksEl.innerHTML = '';
@@ -190,7 +120,6 @@ function renderEReaderData({ booksList, progress, notes }) {
 
 function startEReaderSync() {
   stopEReaderSync();
-  ensureEReaderPanel();
   unsubscribeEReader = subscribeToEReader(
     renderEReaderData,
     () => {
@@ -438,4 +367,43 @@ onAuthStateChanged(auth, async (user) => {
     activeBook = null;
     showView('auth');
   }
+});
+
+$('esp32NoteForm')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const submitBtn = $('esp32NoteSubmit');
+  submitBtn.disabled = true;
+  try {
+    const savedName = await saveNoteToFirebase(
+      $('esp32NoteFilename').value,
+      $('esp32NoteContent').value
+    );
+    $('esp32NoteFilename').value = savedName;
+    showToast(`Saved “${savedName}” for ESP32 sync.`);
+  } catch (error) {
+    console.error('Could not save ESP32 note:', error);
+    showToast(error.message || 'Could not save note. Check Realtime Database rules.');
+  } finally {
+    submitBtn.disabled = false;
+  }
+});
+
+$('esp32NoteDelete')?.addEventListener('click', async () => {
+  const filename = $('esp32NoteFilename').value.trim();
+  if (!filename) return showToast('Select a note to delete first.');
+  if (!confirm(`Delete “${filename}” from ESP32?`)) return;
+  try {
+    const deleted = await deleteNoteFromFirebase(filename);
+    $('esp32NoteFilename').value = '';
+    $('esp32NoteContent').value = '';
+    showToast(`Deleted “${deleted}”.`);
+  } catch (error) {
+    console.error('Could not delete ESP32 note:', error);
+    showToast('Could not delete note.');
+  }
+});
+
+$('esp32NoteClear')?.addEventListener('click', () => {
+  $('esp32NoteFilename').value = '';
+  $('esp32NoteContent').value = '';
 });
