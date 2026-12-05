@@ -1,0 +1,29 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{userId}/books/{bookId} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'bookId', 'title', 'fileName', 'fileType', 'storagePath',
+          'size', 'progress', 'createdAt'
+        ])
+        && request.resource.data.bookId == bookId
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 200
+        && request.resource.data.fileType in ['txt', 'md']
+        && request.resource.data.storagePath.matches('users/' + userId + '/books/' + bookId + '\\.(txt|md)')
+        && request.resource.data.size is int
+        && request.resource.data.size <= 10485760
+        && request.resource.data.progress == 0;
+      allow update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['progress', 'updatedAt'])
+        && request.resource.data.progress is int
+        && request.resource.data.progress >= 0
+        && request.resource.data.progress <= 100;
+    }
+  }
+}

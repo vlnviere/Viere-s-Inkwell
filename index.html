@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f5f0">
+  <title>Viere's Inkwell</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Literata:opsz,wght@7..72,400;7..72,500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Inkwell Home"><span class="brand-mark">m</span><span>Viere's Inkwell</span></a>
+      <div id="accountBar" class="account-bar d-none">
+        <span id="accountEmail" class="account-email"></span>
+        <button id="signOutButton" class="btn btn-sm btn-outline-secondary">Sign out</button>
+      </div>
+    </header>
+
+    <section id="authView" class="auth-layout">
+      <div class="welcome-copy">
+        <p class="eyebrow">A little room to read</p>
+        <p class="intro">Keep your reading shelf in sync.</p>
+        <div class="feature-note"><span class="feature-icon">↗</span><span>Private library · Cloud saved · Pick up where you left off</span></div>
+      </div>
+      <div class="auth-card">
+        <div class="auth-heading"><h2 id="authTitle">Welcome back</h2><p id="authSubtitle">Sign in to open your library.</p></div>
+        <form id="authForm">
+          <label class="form-label" for="emailInput">Email address</label>
+          <input id="emailInput" class="form-control" type="email" autocomplete="email" placeholder="you@example.com" required>
+          <label class="form-label mt-3" for="passwordInput">Password</label>
+          <input id="passwordInput" class="form-control" type="password" autocomplete="current-password" minlength="6" placeholder="At least 6 characters" required>
+          <div id="authError" class="form-error" role="alert"></div>
+          <button id="authSubmit" class="btn btn-dark w-100 auth-submit" type="submit">Sign in <span>→</span></button>
+        </form>
+        <p class="auth-switch"><span id="authSwitchText">New to the Inkwell?</span> <button id="toggleAuthMode" class="link-button" type="button">Create an account</button></p>
+      </div>
+    </section>
+
+    <section id="libraryView" class="library-view d-none">
+      <div class="library-heading">
+        <div><p class="eyebrow">Your personal shelf</p><h1>Good to see you<span class="period">.</span></h1><p class="library-subtitle">A quiet place for the stories you keep.</p></div>
+        <label class="btn btn-dark upload-button" for="bookFile"><span class="plus">+</span> Add a book</label>
+        <input id="bookFile" class="visually-hidden" type="file" accept=".txt,.md,text/plain,text/markdown">
+      </div>
+      <div id="uploadStatus" class="upload-status" role="status"></div>
+      <div class="shelf-toolbar"><div class="shelf-label"><span>THE SHELF</span><span id="bookCount" class="book-count">0 books</span></div><div class="search-wrap"><span>⌕</span><input id="searchInput" type="search" placeholder="Find a book" aria-label="Find a book"></div></div>
+      <div id="bookGrid" class="book-grid"></div>
+      <div id="emptyState" class="empty-state d-none"><div class="empty-art"><span>✳</span></div><h2>Your shelf is waiting.</h2><p>Add a plain text book to begin reading across your devices.</p><label class="btn btn-outline-dark" for="bookFile">Choose a book</label></div>
+      <footer class="library-footer"><span>Made for unhurried reading.</span><span>TXT &amp; Markdown · Up to 10 MB</span></footer>
+    </section>
+
+    <section id="readerView" class="reader-view d-none">
+      <div class="reader-toolbar"><button id="backToShelf" class="back-button"><span>←</span> Library</button><div class="reader-book-title" id="readerBookTitle"></div><div class="reader-controls"><button id="fontDown" class="reader-control" aria-label="Decrease text size">A−</button><button id="fontUp" class="reader-control" aria-label="Increase text size">A+</button></div></div>
+      <article id="readingArea" class="reading-area" tabindex="0"><h1 id="readingTitle"></h1><div id="readingText" class="reading-text"></div></article>
+      <div class="reader-footer"><span id="readingProgress">0% read</span><div class="progress reader-progress"><div id="progressBar" class="progress-bar" role="progressbar" style="width:0%"></div></div><span id="readingWords"></span></div>
+    </section>
+
+    <div id="toast" class="toast-message" role="status" aria-live="polite"></div>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
