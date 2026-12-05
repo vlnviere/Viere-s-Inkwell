@@ -2,9 +2,10 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebas
 import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import { getFirestore, collection, getDocs, doc, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { getStorage, ref, uploadBytes, getBytes, deleteObject } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-storage.js';
-import { getDatabase, ref as rtdbRef, set, onValue, remove} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js';
+import { getDatabase, ref as rtdbRef, set, onValue, remove } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js';
 import { firebaseConfig } from './firebase-config.js';
 
+const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const storage = getStorage(app);
@@ -44,6 +45,7 @@ async function saveNoteToFirebase(filename, content) {
 async function deleteNoteFromFirebase(filename) {
   const cleanName = filename.endsWith('.txt') ? filename : `${filename}.txt`;
   await remove(rtdbRef(rtdb, `ereader/notes/${safeKey(cleanName)}`));
+  return cleanName;
 }
 
 // 2. Listen live for ESP32 reading progress, books list, and notes
@@ -67,7 +69,13 @@ function subscribeToEReader(onUpdate, onError) {
   );
 }
 
-  views.library.append(panel);
+function renderEReaderData({ booksList, progress, notes }) {
+  const statusEl = $('esp32SyncStatus');
+  const booksEl = $('esp32BooksList');
+  const notesEl = $('esp32NotesList');
+  if (!booksEl || !notesEl) return;
+
+  if (statusEl) statusEl.textContent = 'Live';
 
   // Render ESP32 books & reading progress
   booksEl.innerHTML = '';
