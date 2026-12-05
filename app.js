@@ -3,16 +3,7 @@ import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWith
 import { getFirestore, collection, getDocs, doc, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { getStorage, ref, uploadBytes, getBytes, deleteObject } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-storage.js';
 import { getDatabase, ref as rtdbRef, set, onValue } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js';
-
-const firebaseConfig = {
-  apiKey: "AIzaSyB3XxSFeewmEPB6B8qCwgeCGgNMwPYmKak",
-  authDomain: "esp32-ebook-reader.firebaseapp.com",
-  databaseURL: "https://esp32-ebook-reader-default-rtdb.firebaseio.com",
-  projectId: "esp32-ebook-reader",
-  storageBucket: "esp32-ebook-reader.firebasestorage.app",
-  messagingSenderId: "623425804676",
-  appId: "1:623425804676:web:019d1c61dbbf01def565d1",
-};
+import { firebaseConfig } from './firebase-config.js';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
