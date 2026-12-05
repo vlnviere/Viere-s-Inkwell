@@ -1,15 +1,17 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import { getFirestore, collection, getDocs, doc, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
-import { getStorage, ref, uploadBytes, getBytes, deleteObject } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-storage.js';
 import { getDatabase, ref as rtdbRef, set, onValue, remove } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js';
 import { firebaseConfig } from './firebase-config.js';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
-const storage = getStorage(app);
 const rtdb = getDatabase(app);
+
+// Keep safely under Firestore's 1 MiB (1,048,576 bytes) document limit
+const MAX_BOOK_BYTES = 850 * 1024;
+const textEncoder = new TextEncoder();
 
 const $ = (id) => document.getElementById(id);
 const views = { auth: $('authView'), library: $('libraryView'), reader: $('readerView') };
@@ -144,7 +146,7 @@ function stopEReaderSync() {
   }
 }
 
-// --- Existing Library & Reader Logic ---
+// --- Library & Reader Logic (Firestore-only, Spark Plan) ---
 
 function showView(name) {
   Object.entries(views).forEach(([key, element]) => element.classList.toggle('d-none', key !== name));
@@ -244,26 +246,43 @@ async function uploadBook(file) {
     showToast('Please choose a .txt or .md file.');
     return;
   }
-  if (file.size > 10 * 1024 * 1024) {
-    showToast('Books must be smaller than 10 MB.');
-    return;
-  }
+
   const title = titleFromFilename(file.name);
-  const bookId = crypto.randomUUID();
-  const storagePath = `users/${currentUser.uid}/books/${bookId}.${extension}`;
   $('uploadStatus').textContent = `Adding “${title}”…`;
   $('bookFile').disabled = true;
+
   try {
-    await uploadBytes(ref(storage, storagePath), file, { contentType: 'text/plain' });
+    const content = await file.text();
+    if (!content.trim()) {
+      showToast('This file is empty.');
+      $('uploadStatus').textContent = '';
+      return;
+    }
+
+    const byteSize = textEncoder.encode(content).length;
+    if (byteSize > MAX_BOOK_BYTES) {
+      showToast('Books must be smaller than 850 KB on the free plan.');
+      $('uploadStatus').textContent = '';
+      return;
+    }
+
+    const bookId = crypto.randomUUID();
     await setDoc(doc(db, 'users', currentUser.uid, 'books', bookId), {
-      bookId, title, fileName: file.name, fileType: extension, storagePath,
-      size: file.size, progress: 0, createdAt: serverTimestamp()
+      bookId,
+      title,
+      fileName: file.name,
+      fileType: extension,
+      content,
+      size: byteSize,
+      progress: 0,
+      createdAt: serverTimestamp()
     });
+
     await loadBooks();
     showToast('Book added to your shelf.');
   } catch (error) {
     console.error(error);
-    $('uploadStatus').textContent = 'Upload failed. Check your Firebase Storage setup and rules.';
+    $('uploadStatus').textContent = 'Upload failed. Check your Firestore setup and rules.';
     showToast('Could not upload this book.');
   } finally {
     $('bookFile').disabled = false;
@@ -271,28 +290,25 @@ async function uploadBook(file) {
   }
 }
 
-async function openBook(book) {
-  try {
-    showView('reader');
-    $('readerBookTitle').textContent = book.title;
-    $('readingTitle').textContent = book.title;
-    $('readingText').textContent = 'Opening your book…';
-    const bytes = await getBytes(ref(storage, book.storagePath), 10 * 1024 * 1024);
-    const text = new TextDecoder('utf-8').decode(bytes);
-    if (!text.trim()) throw new Error('This file is empty.');
-    activeBook = { ...book, text };
-    $('readingText').textContent = text;
-    $('readingArea').scrollTop = 0;
-    requestAnimationFrame(() => {
-      const maxScroll = $('readingArea').scrollHeight - $('readingArea').clientHeight;
-      $('readingArea').scrollTop = maxScroll * ((Number(book.progress) || 0) / 100);
-      updateReadingProgress();
-    });
-  } catch (error) {
-    console.error(error);
-    showView('library');
-    showToast(error.message === 'This file is empty.' ? error.message : 'Could not open this book. Check Storage rules.');
+function openBook(book) {
+  const text = book.content || '';
+  if (!text.trim()) {
+    showToast('This book has no saved text content.');
+    return;
   }
+
+  showView('reader');
+  $('readerBookTitle').textContent = book.title;
+  $('readingTitle').textContent = book.title;
+  activeBook = { ...book, text };
+  $('readingText').textContent = text;
+  $('readingArea').scrollTop = 0;
+
+  requestAnimationFrame(() => {
+    const maxScroll = $('readingArea').scrollHeight - $('readingArea').clientHeight;
+    $('readingArea').scrollTop = maxScroll * ((Number(book.progress) || 0) / 100);
+    updateReadingProgress();
+  });
 }
 
 function updateReadingProgress() {
@@ -318,7 +334,6 @@ function updateReadingProgress() {
 async function removeBook(book) {
   if (!confirm(`Remove “${book.title}” from your shelf?`)) return;
   try {
-    await deleteObject(ref(storage, book.storagePath));
     await deleteDoc(doc(db, 'users', currentUser.uid, 'books', book.id));
     books = books.filter((item) => item.id !== book.id);
     renderBooks();
@@ -348,7 +363,7 @@ $('toggleAuthMode').addEventListener('click', () => {
   $('authTitle').textContent = isCreatingAccount ? 'Create your account' : 'Welcome back';
   $('authSubtitle').textContent = isCreatingAccount ? 'Start a private shelf of your own.' : 'Sign in to open your library.';
   $('authSubmit').innerHTML = isCreatingAccount ? 'Create account <span>→</span>' : 'Sign in <span>→</span>';
-  $('authSwitchText').textContent = isCreatingAccount ? 'Already have an account?' : 'New to Marginalia?';
+  $('authSwitchText').textContent = isCreatingAccount ? 'Already have an account?' : 'New to the Inkwell?';
   $('toggleAuthMode').textContent = isCreatingAccount ? 'Sign in' : 'Create an account';
   $('passwordInput').autocomplete = isCreatingAccount ? 'new-password' : 'current-password';
   $('authError').textContent = '';
