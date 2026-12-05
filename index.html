@@ -52,6 +52,36 @@
       <div id="bookGrid" class="book-grid"></div>
       <div id="emptyState" class="empty-state d-none"><div class="empty-art"><span>✳</span></div><h2>Your shelf is waiting.</h2><p>Add a plain text book to begin reading across your devices.</p><label class="btn btn-outline-dark" for="bookFile">Choose a book</label></div>
       <footer class="library-footer"><span>Made for unhurried reading.</span><span>TXT &amp; Markdown · Up to 10 MB</span></footer>
+
+      <section id="esp32SyncPanel" class="esp32-panel mt-5 pt-4 border-top">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <h2 class="h5 mb-0">ESP32 E-Reader</h2>
+            <span id="esp32SyncStatus" class="sync-badge">Connecting…</span>
+          </div>
+        
+          <div class="row g-4">
+            <div class="col-md-5">
+              <h3 class="h6">Books on ESP32</h3>
+              <ul id="esp32BooksList" class="list-group list-group-flush small mb-4"></ul>
+        
+              <h3 class="h6">Synced Notes</h3>
+              <ul id="esp32NotesList" class="list-group list-group-flush small"></ul>
+            </div>
+        
+            <div class="col-md-7">
+              <h3 class="h6">Note Editor</h3>
+              <form id="esp32NoteForm" class="d-flex flex-column gap-2">
+                <input id="esp32NoteFilename" type="text" class="form-control form-control-sm" placeholder="Filename (e.g. study.txt)" required />
+                <textarea id="esp32NoteContent" rows="6" class="form-control form-control-sm" placeholder="Write a note to sync to your ESP32…"></textarea>
+                <div class="d-flex gap-2">
+                  <button id="esp32NoteSubmit" type="submit" class="btn btn-dark btn-sm">Save to ESP32</button>
+                  <button id="esp32NoteDelete" type="button" class="btn btn-outline-danger btn-sm">Delete</button>
+                  <button id="esp32NoteClear" type="button" class="btn btn-outline-secondary btn-sm">Clear</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
     </section>
 
     <section id="readerView" class="reader-view d-none">
