@@ -11,6 +11,8 @@ const rtdb = getDatabase(app);
 
 // Keep safely under Firestore's 1 MiB (1,048,576 bytes) document limit
 const MAX_BOOK_BYTES = 850 * 1024;
+// Max single book size downloaded per request by ESP32-WROOM-32
+const MAX_ESP32_BOOK_BYTES = 45 * 1024;
 const textEncoder = new TextEncoder();
 
 const $ = (id) => document.getElementById(id);
@@ -30,7 +32,21 @@ function safeKey(filename) {
   return String(filename).replace(/[.#$\[\]\/]/g, '_');
 }
 
-// 1. Save a note from the Web App (ESP32 downloads it on next sync)
+function normalizeTextForEsp32(text) {
+  return String(text)
+    .replace(/[\u2018\u2019\u201A]/g, "'")
+    .replace(/[\u201C\u201D\u201E]/g, '"')
+    .replace(/[\u2013\u2014\u2015]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\u00A0/g, ' ');
+}
+
+function esp32BookFilename(fileName) {
+  const base = String(fileName || 'book').replace(/\.(txt|md)$/i, '').trim() || 'book';
+  return `${base}.txt`;
+}
+
+// 1. Save / Delete Notes in Realtime Database
 async function saveNoteToFirebase(filename, content) {
   const trimmed = filename.trim();
   if (!trimmed) throw new Error('Enter a note filename first.');
@@ -39,7 +55,7 @@ async function saveNoteToFirebase(filename, content) {
 
   await set(rtdbRef(rtdb, `ereader/notes/${key}`), {
     filename: cleanName,
-    content
+    content: normalizeTextForEsp32(content)
   });
   return cleanName;
 }
@@ -50,28 +66,30 @@ async function deleteNoteFromFirebase(filename) {
   return cleanName;
 }
 
-const MAX_ESP32_BOOK_BYTES = 60 * 1024; // Keep within ESP32 RAM limit
-
-function esp32BookFilename(fileName) {
-  const base = String(fileName || 'book').replace(/\.(txt|md)$/i, '').trim() || 'book';
-  return `${base}.txt`;
-}
-
+// 2. Save / Delete Books in Realtime Database (content + lightweight index for ESP32)
 async function syncBookToFirebase(fileName, content) {
   const cleanName = esp32BookFilename(fileName);
-  const byteSize = textEncoder.encode(content).length;
+  const cleanContent = normalizeTextForEsp32(content);
+  const byteSize = textEncoder.encode(cleanContent).length;
   if (byteSize > MAX_ESP32_BOOK_BYTES) return false;
 
-  await set(rtdbRef(rtdb, `ereader/books/${safeKey(cleanName)}`), {
+  const key = safeKey(cleanName);
+  await set(rtdbRef(rtdb, `ereader/books/${key}`), {
     filename: cleanName,
-    content
+    content: cleanContent
+  });
+  await set(rtdbRef(rtdb, `ereader/bookIndex/${key}`), {
+    filename: cleanName,
+    size: byteSize
   });
   return true;
 }
 
 async function deleteBookFromFirebase(fileName) {
   const cleanName = esp32BookFilename(fileName);
-  await remove(rtdbRef(rtdb, `ereader/books/${safeKey(cleanName)}`));
+  const key = safeKey(cleanName);
+  await remove(rtdbRef(rtdb, `ereader/books/${key}`));
+  await remove(rtdbRef(rtdb, `ereader/bookIndex/${key}`));
 }
 
 const importingEsp32Books = new Set();
@@ -108,16 +126,26 @@ async function importEsp32BooksToShelf(rtdbBooks) {
         createdAt: new Date()
       };
 
+      // Add to local array first so duplicate snapshots don't re-trigger import
+      books.unshift({ id: bookId, ...newBook });
+      addedAny = true;
+
       await setDoc(doc(db, 'users', currentUser.uid, 'books', bookId), {
         ...newBook,
         createdAt: serverTimestamp()
       });
 
-      books.unshift({ id: bookId, ...newBook });
-      addedAny = true;
+      // Ensure bookIndex also exists for this ESP32-uploaded book
+      await set(rtdbRef(rtdb, `ereader/bookIndex/${key}`), {
+        filename: cleanName,
+        size: byteSize
+      });
+
       showToast(`Imported “${title}” from ESP32.`);
     } catch (err) {
+      books = books.filter((b) => esp32BookFilename(b.fileName || b.title).toLowerCase() !== cleanName.toLowerCase());
       console.error('Could not import ESP32 book to shelf:', err);
+      showToast('Failed to save ESP32 book to Firestore.');
     } finally {
       importingEsp32Books.delete(key);
     }
@@ -126,7 +154,7 @@ async function importEsp32BooksToShelf(rtdbBooks) {
   if (addedAny) renderBooks();
 }
 
-// 2. Listen live for ESP32 reading progress, books list, and notes
+// 3. Listen live for ESP32 reading progress, books list, and notes
 function subscribeToEReader(onUpdate, onError) {
   return onValue(
     rtdbRef(rtdb, 'ereader'),
@@ -159,7 +187,6 @@ function renderEReaderData({ booksList, progress, notes }) {
 
   if (statusEl) statusEl.textContent = 'Live';
 
-  // Render ESP32 books & reading progress
   booksEl.innerHTML = '';
   if (booksList.length === 0) {
     const empty = document.createElement('li');
@@ -175,13 +202,12 @@ function renderEReaderData({ booksList, progress, notes }) {
       const progSpan = document.createElement('span');
       progSpan.className = 'text-secondary';
       const value = progress[safeKey(bookName)];
-      progSpan.textContent = value !== undefined ? `Progress: ${value}` : 'Not started';
+      progSpan.textContent = value !== undefined ? `Offset: ${value} B` : 'Not started';
       li.append(titleSpan, progSpan);
       booksEl.append(li);
     }
   }
 
-  // Render ESP32 notes (click any note to load it into the editor)
   notesEl.innerHTML = '';
   const noteEntries = Object.values(notes).filter((item) => item && typeof item === 'object');
   if (noteEntries.length === 0) {
@@ -298,7 +324,7 @@ function renderBooks() {
   }
 }
 
-async function loadBooks() {
+async function loadBooks(mirrorToRtdb = false) {
   $('uploadStatus').textContent = 'Loading your shelf…';
   try {
     const snapshot = await getDocs(collection(db, 'users', currentUser.uid, 'books'));
@@ -310,17 +336,16 @@ async function loadBooks() {
     renderBooks();
     $('uploadStatus').textContent = '';
 
-    // Mirror existing shelf books to Realtime Database for ESP32 sync
-    for (const book of books) {
-      if (book.content) {
-        syncBookToFirebase(book.fileName || book.title, book.content).catch((err) =>
-          console.error('Could not mirror book to RTDB:', err)
-        );
+    if (mirrorToRtdb) {
+      for (const book of books) {
+        if (book.content) {
+          await syncBookToFirebase(book.fileName || book.title, book.content);
+        }
       }
     }
   } catch (error) {
     console.error(error);
-    $('uploadStatus').textContent = 'Could not load the shelf. Check Firestore is enabled and its rules are deployed.';
+    $('uploadStatus').textContent = 'Could not load the shelf. Check Firestore/RTDB rules.';
   }
 }
 
@@ -367,17 +392,18 @@ async function uploadBook(file) {
       createdAt: serverTimestamp()
     });
 
-    const syncedToEsp32 = await syncBookToFirebase(file.name, content);
-    await loadBooks();
+    // Load Firestore shelf FIRST so books[] already contains this book before RTDB fires
+    await loadBooks(false);
 
+    const syncedToEsp32 = await syncBookToFirebase(file.name, content);
     if (syncedToEsp32) {
       showToast('Book added and ready for ESP32 sync.');
     } else {
-      showToast('Book added to web shelf (too large for ESP32 sync).');
+      showToast('Book added to web shelf (>45 KB, skipped for ESP32).');
     }
   } catch (error) {
     console.error(error);
-    $('uploadStatus').textContent = 'Upload failed. Check your Firestore setup and rules.';
+    $('uploadStatus').textContent = 'Upload failed. Check your Firebase rules.';
     showToast('Could not upload this book.');
   } finally {
     $('bookFile').disabled = false;
@@ -429,10 +455,10 @@ function updateReadingProgress() {
 async function removeBook(book) {
   if (!confirm(`Remove “${book.title}” from your shelf?`)) return;
   try {
-    await deleteDoc(doc(db, 'users', currentUser.uid, 'books', book.id));
-    await deleteBookFromFirebase(book.fileName || book.title);
     books = books.filter((item) => item.id !== book.id);
     renderBooks();
+    await deleteDoc(doc(db, 'users', currentUser.uid, 'books', book.id));
+    await deleteBookFromFirebase(book.fileName || book.title);
     showToast('Book removed.');
   } catch (error) {
     console.error(error);
@@ -478,7 +504,7 @@ onAuthStateChanged(auth, async (user) => {
   if (user) {
     $('accountEmail').textContent = user.email || 'Reader';
     showView('library');
-    await loadBooks();
+    await loadBooks(true);
     startEReaderSync();
   } else {
     stopEReaderSync();
