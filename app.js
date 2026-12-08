@@ -29,7 +29,7 @@ let unsubscribeEReader = null;
 
 // --- ESP32 Realtime Database Sync Helpers ---
 function safeKey(filename) {
-  return String(filename).replace(/[.#$\[\]\/]/g, '_');
+  return String(filename).trim().replace(/[.#$\[\]\/ %?&+:\\]/g, '_');
 }
 
 function normalizeTextForEsp32(text) {
