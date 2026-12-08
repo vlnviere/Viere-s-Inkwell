@@ -50,6 +50,30 @@ async function deleteNoteFromFirebase(filename) {
   return cleanName;
 }
 
+const MAX_ESP32_BOOK_BYTES = 60 * 1024; // Keep within ESP32 RAM limit
+
+function esp32BookFilename(fileName) {
+  const base = String(fileName || 'book').replace(/\.(txt|md)$/i, '').trim() || 'book';
+  return `${base}.txt`;
+}
+
+async function syncBookToFirebase(fileName, content) {
+  const cleanName = esp32BookFilename(fileName);
+  const byteSize = textEncoder.encode(content).length;
+  if (byteSize > MAX_ESP32_BOOK_BYTES) return false;
+
+  await set(rtdbRef(rtdb, `ereader/books/${safeKey(cleanName)}`), {
+    filename: cleanName,
+    content
+  });
+  return true;
+}
+
+async function deleteBookFromFirebase(fileName) {
+  const cleanName = esp32BookFilename(fileName);
+  await remove(rtdbRef(rtdb, `ereader/books/${safeKey(cleanName)}`));
+}
+
 // 2. Listen live for ESP32 reading progress, books list, and notes
 function subscribeToEReader(onUpdate, onError) {
   return onValue(
@@ -229,6 +253,15 @@ async function loadBooks() {
     });
     renderBooks();
     $('uploadStatus').textContent = '';
+
+    // Mirror existing shelf books to Realtime Database for ESP32 sync
+    for (const book of books) {
+      if (book.content) {
+        syncBookToFirebase(book.fileName || book.title, book.content).catch((err) =>
+          console.error('Could not mirror book to RTDB:', err)
+        );
+      }
+    }
   } catch (error) {
     console.error(error);
     $('uploadStatus').textContent = 'Could not load the shelf. Check Firestore is enabled and its rules are deployed.';
@@ -278,8 +311,14 @@ async function uploadBook(file) {
       createdAt: serverTimestamp()
     });
 
+    const syncedToEsp32 = await syncBookToFirebase(file.name, content);
     await loadBooks();
-    showToast('Book added to your shelf.');
+
+    if (syncedToEsp32) {
+      showToast('Book added and ready for ESP32 sync.');
+    } else {
+      showToast('Book added to web shelf (too large for ESP32 sync).');
+    }
   } catch (error) {
     console.error(error);
     $('uploadStatus').textContent = 'Upload failed. Check your Firestore setup and rules.';
@@ -335,6 +374,7 @@ async function removeBook(book) {
   if (!confirm(`Remove “${book.title}” from your shelf?`)) return;
   try {
     await deleteDoc(doc(db, 'users', currentUser.uid, 'books', book.id));
+    await deleteBookFromFirebase(book.fileName || book.title);
     books = books.filter((item) => item.id !== book.id);
     renderBooks();
     showToast('Book removed.');
