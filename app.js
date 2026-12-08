@@ -74,6 +74,58 @@ async function deleteBookFromFirebase(fileName) {
   await remove(rtdbRef(rtdb, `ereader/books/${safeKey(cleanName)}`));
 }
 
+const importingEsp32Books = new Set();
+
+async function importEsp32BooksToShelf(rtdbBooks) {
+  if (!currentUser || !rtdbBooks || typeof rtdbBooks !== 'object') return;
+
+  let addedAny = false;
+  for (const item of Object.values(rtdbBooks)) {
+    if (!item || typeof item !== 'object' || !item.filename || !item.content) continue;
+
+    const cleanName = esp32BookFilename(item.filename);
+    const key = safeKey(cleanName);
+    if (importingEsp32Books.has(key)) continue;
+
+    const alreadyOnShelf = books.some(
+      (b) => esp32BookFilename(b.fileName || b.title).toLowerCase() === cleanName.toLowerCase()
+    );
+    if (alreadyOnShelf) continue;
+
+    importingEsp32Books.add(key);
+    try {
+      const bookId = crypto.randomUUID();
+      const title = titleFromFilename(cleanName);
+      const byteSize = textEncoder.encode(item.content).length;
+      const newBook = {
+        bookId,
+        title,
+        fileName: cleanName,
+        fileType: 'txt',
+        content: item.content,
+        size: byteSize,
+        progress: 0,
+        createdAt: new Date()
+      };
+
+      await setDoc(doc(db, 'users', currentUser.uid, 'books', bookId), {
+        ...newBook,
+        createdAt: serverTimestamp()
+      });
+
+      books.unshift({ id: bookId, ...newBook });
+      addedAny = true;
+      showToast(`Imported “${title}” from ESP32.`);
+    } catch (err) {
+      console.error('Could not import ESP32 book to shelf:', err);
+    } finally {
+      importingEsp32Books.delete(key);
+    }
+  }
+
+  if (addedAny) renderBooks();
+}
+
 // 2. Listen live for ESP32 reading progress, books list, and notes
 function subscribeToEReader(onUpdate, onError) {
   return onValue(
@@ -82,6 +134,10 @@ function subscribeToEReader(onUpdate, onError) {
       const data = snapshot.val() || {};
       const rawBooks = data.booksList || [];
       const booksList = (Array.isArray(rawBooks) ? rawBooks : Object.values(rawBooks)).filter(Boolean);
+      const rtdbBooks = data.books || {};
+
+      importEsp32BooksToShelf(rtdbBooks);
+
       onUpdate({
         booksList,
         progress: data.progress || {},
@@ -422,8 +478,8 @@ onAuthStateChanged(auth, async (user) => {
   if (user) {
     $('accountEmail').textContent = user.email || 'Reader';
     showView('library');
-    startEReaderSync();
     await loadBooks();
+    startEReaderSync();
   } else {
     stopEReaderSync();
     books = [];
