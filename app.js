@@ -12,7 +12,7 @@ const rtdb = getDatabase(app);
 // Keep safely under Firestore's 1 MiB (1,048,576 bytes) document limit
 const MAX_BOOK_BYTES = 850 * 1024;
 // Max single book size downloaded per request by ESP32-WROOM-32
-const MAX_ESP32_BOOK_BYTES = 45 * 1024;
+const MAX_ESP32_BOOK_BYTES = 16 * 1024;
 const textEncoder = new TextEncoder();
 
 const $ = (id) => document.getElementById(id);
